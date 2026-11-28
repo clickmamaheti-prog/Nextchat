@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">NexaChat</string>
+    <string name="cd_open_drawer">Buka menu percakapan</string>
+    <string name="cd_new_chat">Percakapan baru</string>
+    <string name="cd_select_model">Pilih model AI</string>
+    <string name="cd_attach_file">Lampirkan gambar atau dokumen</string>
+    <string name="cd_voice_input">Input suara</string>
+    <string name="cd_send_message">Kirim pesan</string>
+    <string name="cd_stop_generation">Hentikan generasi</string>
+    <string name="cd_copy_message">Salin pesan</string>
+    <string name="cd_regenerate">Buat ulang jawaban</string>
+    <string name="cd_share_message">Bagikan pesan</string>
+    <string name="cd_speak_message">Bacakan pesan</string>
+    <string name="cd_nexachat_logo">Logo NexaChat</string>
+    <string name="cd_onboarding_hero">Ilustrasi kecerdasan buatan NexaChat</string>
+    <string name="cd_google_logo">Logo Google</string>
+    <string name="cd_user_avatar">Foto profil pengguna</string>
+    <string name="cd_expand_provider">Buka atau tutup konfigurasi provider</string>
+</resources>

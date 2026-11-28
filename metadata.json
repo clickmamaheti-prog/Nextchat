@@ -1,0 +1,6 @@
+{
+  "name": "NexaChat",
+  "description": "Modern AI Chat Android application with real-time streaming, Markdown & code highlighting, multimodal vision & PDF analysis, voice input, TTS, and modular AI providers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
