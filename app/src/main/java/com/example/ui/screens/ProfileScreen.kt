@@ -182,6 +182,14 @@ fun ProfileScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            } else {
+                                Text(
+                                    text = "Google Login dinonaktifkan sementara untuk review",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             Spacer(modifier = Modifier.height(6.dp))
                             Surface(
@@ -200,7 +208,7 @@ fun ProfileScreen(
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Text(
-                                        text = "Google Sign-In Aktif",
+                                        text = if (currentUser != null) "Google Sign-In Aktif" else "Mode Review (Build Debug)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = EmeraldAccent
                                     )
@@ -336,7 +344,8 @@ fun ProfileScreen(
                         showSignOutDialog = false
                         onSignOut()
                     },
-                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_logout_button")
                 ) {
                     Text("Keluar")
                 }

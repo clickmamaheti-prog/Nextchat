@@ -335,6 +335,10 @@ class OpenAiCompatibleProvider(
             put("input", input)
             if (sys.isNotBlank()) put("instructions", sys)
             put("temperature", request.temperature.toDouble())
+            put("max_output_tokens", request.maxTokens.coerceIn(256, 32768))
+            if (request.reasoningMode && supportsReasoningParam(request.modelConfig)) {
+                put("reasoning", JSONObject().put("effort", "high"))
+            }
             put("stream", request.streamingEnabled)
         }
     }
@@ -421,8 +425,19 @@ class OpenAiCompatibleProvider(
             put("model", request.modelConfig.modelId)
             put("messages", messages)
             put("temperature", request.temperature.toDouble())
+            put("max_tokens", request.maxTokens.coerceIn(256, 32768))
+            if (request.reasoningMode && supportsReasoningParam(request.modelConfig)) {
+                put("reasoning_effort", "high")
+            }
             put("stream", request.streamingEnabled)
         }
+    }
+
+    private fun supportsReasoningParam(config: ModelConfigEntity): Boolean {
+        val id = config.modelId.lowercase()
+        val url = config.baseUrl.lowercase()
+        return url.contains("api.openai.com") &&
+            (id.startsWith("o1") || id.startsWith("o3") || id.startsWith("o4") || id.contains("gpt-5"))
     }
 
     private fun buildMessageJson(

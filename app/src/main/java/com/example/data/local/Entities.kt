@@ -210,7 +210,26 @@ data class UserPreferenceEntity(
     val ttsSpeechRate: Float = 1.0f,
     val webSearchEnabled: Boolean = false,
     val onboardingCompleted: Boolean = false,
-    val activeProviderId: String = BUILTIN_GEMINI_FLASH_ID
+    val activeProviderId: String = BUILTIN_GEMINI_FLASH_ID,
+    val fallbackProviderId: String? = null,
+    val reasoningModeEnabled: Boolean = false,
+    val maxTokens: Int = 4096,
+    val tavilyEnabled: Boolean = true,
+    val exaEnabled: Boolean = true,
+    val firecrawlEnabled: Boolean = true
+)
+
+@Entity(tableName = "skills")
+data class SkillEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val description: String,
+    val sourceFileName: String,
+    val format: String,
+    val content: String,
+    val isEnabled: Boolean = true,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(
@@ -276,6 +295,8 @@ const val PRESET_OPENROUTER_ID = "preset_openrouter"
 const val PRESET_QWEN_ID = "preset_qwen"
 const val PRESET_MINIMAX_ID = "preset_minimax"
 const val WEB_SEARCH_TAVILY_CRED_ID = "web_search_tavily_api_key"
+const val WEB_SEARCH_EXA_CRED_ID = "web_search_exa_api_key"
+const val WEB_SEARCH_FIRECRAWL_CRED_ID = "web_search_firecrawl_api_key"
 
 const val DEFAULT_SYSTEM_PROMPT =
     "You are NexaChat, a thoughtful, accurate, and concise AI assistant. Format responses clearly using Markdown and well-annotated code blocks when appropriate. Answer in the user's language."

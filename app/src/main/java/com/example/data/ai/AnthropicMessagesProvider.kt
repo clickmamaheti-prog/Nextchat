@@ -214,10 +214,27 @@ class AnthropicMessagesProvider(
             }
         }.trim()
 
+        val resolvedMaxTokens = request.maxTokens.coerceIn(512, 16384)
+        val modelId = request.modelConfig.modelId.ifBlank { "claude-sonnet-4-5" }
+        val useAnthropicThinking = request.reasoningMode &&
+            (modelId.contains("3-7", ignoreCase = true) ||
+                modelId.contains("sonnet-4", ignoreCase = true) ||
+                modelId.contains("opus-4", ignoreCase = true))
+
         return JSONObject().apply {
-            put("model", request.modelConfig.modelId.ifBlank { "claude-sonnet-4-5" })
-            put("max_tokens", 4096)
-            put("temperature", request.temperature.toDouble().coerceIn(0.0, 1.0))
+            put("model", modelId)
+            put("max_tokens", if (useAnthropicThinking) resolvedMaxTokens.coerceAtLeast(4096) else resolvedMaxTokens)
+            if (useAnthropicThinking) {
+                put("temperature", 1.0)
+                put(
+                    "thinking",
+                    JSONObject()
+                        .put("type", "enabled")
+                        .put("budget_tokens", (resolvedMaxTokens / 2).coerceIn(1024, 6000))
+                )
+            } else {
+                put("temperature", request.temperature.toDouble().coerceIn(0.0, 1.0))
+            }
             put("stream", request.streamingEnabled)
             if (sys.isNotBlank()) put("system", sys)
             put("messages", messages)

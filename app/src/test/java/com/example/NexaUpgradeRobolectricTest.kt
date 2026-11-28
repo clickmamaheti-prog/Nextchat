@@ -23,6 +23,8 @@ import com.example.data.ai.DirectGeminiRestProvider
 import com.example.data.ai.FirebaseGeminiProvider
 import com.example.data.ai.OpenAiCompatibleProvider
 import com.example.data.ai.WebSearchService
+import com.example.data.auth.AuthReviewConfig
+import com.example.data.auth.AuthSessionState
 import com.example.data.auth.AuthUser
 import com.example.data.local.NexaDatabase
 import com.example.data.local.PRESET_ANTHROPIC_ID
@@ -33,6 +35,7 @@ import com.example.data.security.InMemoryCredentialStore
 import com.example.data.util.MediaAttachmentProcessor
 import com.example.data.util.NetworkMonitor
 import com.example.data.util.VoiceAndSpeechManager
+import com.example.ui.navigation.MainGateContent
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ChatDrawerContent
 import com.example.ui.screens.ChatScreen
@@ -55,6 +58,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -99,6 +103,7 @@ class NexaUpgradeRobolectricTest {
             modelConfigDao = db.modelConfigDao(),
             userPreferenceDao = db.userPreferenceDao(),
             chatMetadataDao = db.chatMetadataDao(),
+            skillDao = db.skillDao(),
             credentialStore = credStore,
             mediaProcessor = media,
             router = router
@@ -407,7 +412,10 @@ class NexaUpgradeRobolectricTest {
                 .performClick()
 
             composeTestRule.waitUntil(timeoutMillis = 5000) {
-                composeTestRule.onAllNodesWithText("Groq Fast LPU").fetchSemanticsNodes().isNotEmpty()
+                ShadowLooper.idleMainLooper()
+                runBlocking {
+                    deps.repo.observeAllModels().first().any { it.displayName == "Groq Fast LPU" }
+                }
             }
 
             // Verify persisted in Room & credential store
@@ -418,17 +426,32 @@ class NexaUpgradeRobolectricTest {
             assertEquals("llama-3.3-70b-versatile", savedCustom.modelId)
             assertTrue(deps.credStore.hasApiKey(savedCustom.id))
 
-            // Expand newly created Custom Provider and delete it
+            composeTestRule.onNodeWithTag("providers_lazy_list")
+                .performScrollToNode(hasText("Groq Fast LPU"))
+            composeTestRule.onNodeWithText("Groq Fast LPU").assertIsDisplayed()
+
+            // Expand newly created Custom Provider and delete it via confirmation dialog
             composeTestRule.onNodeWithTag("providers_lazy_list")
                 .performScrollToNode(hasTestTag("provider_header_${savedCustom.id}"))
             composeTestRule.onNodeWithTag("provider_header_${savedCustom.id}").performClick()
             composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("providers_lazy_list")
+                .performScrollToNode(hasTestTag("custom_provider_header"))
             composeTestRule.onNodeWithTag("delete_provider_btn_${savedCustom.id}")
                 .performScrollTo()
                 .performClick()
+            composeTestRule.waitForIdle()
+
+            // Confirmation dialog appears; confirm deletion
+            composeTestRule.onNodeWithTag("confirm_delete_provider_dialog").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("confirm_delete_provider_btn_${savedCustom.id}").performClick()
+            composeTestRule.waitForIdle()
 
             composeTestRule.waitUntil(timeoutMillis = 5000) {
-                composeTestRule.onAllNodesWithText("Groq Fast LPU").fetchSemanticsNodes().isEmpty()
+                composeTestRule.onAllNodesWithTag("provider_header_${savedCustom.id}")
+                    .fetchSemanticsNodes().isEmpty() &&
+                    composeTestRule.onAllNodesWithText("Groq Fast LPU")
+                        .fetchSemanticsNodes().isEmpty()
             }
             val stillExists = runBlocking {
                 deps.repo.observeAllModels().first().any { it.id == savedCustom.id }
@@ -487,7 +510,7 @@ class NexaUpgradeRobolectricTest {
             composeTestRule.onNodeWithText("budi@example.com").performScrollTo().assertIsDisplayed()
             composeTestRule.onNodeWithTag("logout_button").performScrollTo().performClick()
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithText("Keluar").performClick()
+            composeTestRule.onNodeWithTag("confirm_logout_button").performClick()
             composeTestRule.waitForIdle()
             assertTrue(signedOut)
 
@@ -583,6 +606,252 @@ class NexaUpgradeRobolectricTest {
             composeTestRule.onNodeWithText("Percakapan").assertIsDisplayed()
             composeTestRule.onNodeWithTag("profile_back_button").performClick()
             assertEquals(1, profileBack)
+        } finally {
+            deps.close()
+        }
+    }
+
+    @Test
+    fun `auth review config bypasses only in debug builds and never in release builds`() {
+        assertTrue(AuthReviewConfig.isAuthBypassEnabled(isDebugBuild = true))
+        assertFalse(AuthReviewConfig.isAuthBypassEnabled(isDebugBuild = false))
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun `debug review bypass skips google login screen and opens chat directly`() {
+        val deps = createTestDeps()
+        try {
+            val chatVm = ChatViewModel(deps.repo, deps.networkMonitor, deps.speechManager)
+            composeTestRule.setContent {
+                NexaChatTheme(themeMode = ThemeMode.DARK) {
+                    MainGateContent(
+                        bypassAuthForReview = true,
+                        sessionState = AuthSessionState.Unauthenticated,
+                        isSigningIn = false,
+                        authError = null,
+                        onGoogleSignInClick = {},
+                        onDismissError = {}
+                    ) { user ->
+                        ChatScreen(
+                            viewModel = chatVm,
+                            currentUser = user,
+                            onOpenProjects = {},
+                            onOpenLibrary = {},
+                            onOpenProviders = {},
+                            onOpenSettings = {},
+                            onOpenProfile = {}
+                        )
+                    }
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onAllNodesWithTag("google_sign_in_button").assertCountEquals(0)
+            composeTestRule.onNodeWithTag("open_drawer_button").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("model_selector_pill").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("topbar_new_chat_button").assertIsDisplayed()
+        } finally {
+            deps.close()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun `release mode keeps google login gate active when unauthenticated`() {
+        composeTestRule.setContent {
+            NexaChatTheme(themeMode = ThemeMode.DARK) {
+                MainGateContent(
+                    bypassAuthForReview = false,
+                    sessionState = AuthSessionState.Unauthenticated,
+                    isSigningIn = false,
+                    authError = null,
+                    onGoogleSignInClick = {},
+                    onDismissError = {}
+                ) { }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("google_sign_in_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun `settings and profile display review mode status honestly when user is null`() {
+        val deps = createTestDeps()
+        try {
+            val settingsVm = SettingsViewModel(deps.repo)
+            composeTestRule.setContent {
+                NexaChatTheme(themeMode = ThemeMode.DARK) {
+                    SettingsScreen(
+                        viewModel = settingsVm,
+                        currentUser = null,
+                        onOpenProviders = {},
+                        onSignOut = {},
+                        onBack = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("settings_section_account_header").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onAllNodesWithTag("logout_button").assertCountEquals(0)
+            composeTestRule.onNodeWithText("Mode Review • Login Google dinonaktifkan sementara").performScrollTo().assertIsDisplayed()
+        } finally {
+            deps.close()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun `chat plus action menu displays 5 options opens plugin sheet and toggles think harder`() {
+        val deps = createTestDeps()
+        try {
+            val chatVm = ChatViewModel(deps.repo, deps.networkMonitor, deps.speechManager)
+            composeTestRule.setContent {
+                NexaChatTheme(themeMode = ThemeMode.DARK) {
+                    ChatScreen(
+                        viewModel = chatVm,
+                        currentUser = null,
+                        onOpenProjects = {},
+                        onOpenLibrary = {},
+                        onOpenProviders = {},
+                        onOpenSettings = {},
+                        onOpenProfile = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Open '+' floating action menu
+            composeTestRule.onNodeWithTag("attach_button").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("plus_action_menu").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("plus_menu_camera").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("plus_menu_gallery").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("plus_menu_file").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("plus_menu_plugin").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("plus_menu_think_harder").assertIsDisplayed()
+
+            // Tap 'Berpikir lebih keras' -> persists reasoningModeEnabled in preferences
+            composeTestRule.onNodeWithTag("plus_menu_think_harder").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 5000) {
+                ShadowLooper.idleMainLooper()
+                runBlocking { deps.repo.observePreferences().first().reasoningModeEnabled }
+            }
+
+            // Reopen '+' and tap 'Plugin' -> opens Plugin & Integrasi dialog
+            composeTestRule.onNodeWithTag("attach_button").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("plus_menu_plugin").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("plugin_integrations_dialog").assertIsDisplayed()
+        } finally {
+            deps.close()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun `providers screen supports tavily exa firecrawl keys and toggles`() {
+        val deps = createTestDeps()
+        try {
+            val vm = ProvidersViewModel(deps.repo)
+            composeTestRule.setContent {
+                NexaChatTheme(themeMode = ThemeMode.DARK) {
+                    ProvidersScreen(viewModel = vm, onBack = {})
+                }
+            }
+            composeTestRule.waitUntil(timeoutMillis = 5000) {
+                composeTestRule.onAllNodesWithTag("provider_header_$PRESET_OPENAI_ID")
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+
+            // Expand Exa search card & save key
+            composeTestRule.onNodeWithTag("providers_lazy_list")
+                .performScrollToNode(hasTestTag("search_provider_header_exa"))
+            composeTestRule.onNodeWithTag("search_provider_header_exa").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("providers_lazy_list")
+                .performScrollToNode(hasTestTag("search_provider_body_exa"))
+            composeTestRule.onNodeWithTag("search_provider_body_exa").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("search_provider_key_input_exa")
+                .performScrollTo()
+                .performTextInput("exa-key-secret-88")
+            composeTestRule.onNodeWithTag("search_provider_save_btn_exa")
+                .performScrollTo()
+                .performClick()
+            composeTestRule.waitForIdle()
+
+            assertTrue(deps.credStore.hasApiKey(com.example.data.local.WEB_SEARCH_EXA_CRED_ID))
+
+            // Expand Firecrawl card -> Exa automatically collapses (single-open)
+            composeTestRule.onNodeWithTag("providers_lazy_list")
+                .performScrollToNode(hasTestTag("search_provider_header_firecrawl"))
+            composeTestRule.onNodeWithTag("search_provider_header_firecrawl").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onAllNodesWithTag("search_provider_body_exa").assertCountEquals(0)
+            composeTestRule.onNodeWithTag("providers_lazy_list")
+                .performScrollToNode(hasTestTag("search_provider_body_firecrawl"))
+            composeTestRule.onNodeWithTag("search_provider_body_firecrawl").assertIsDisplayed()
+        } finally {
+            deps.close()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun `settings screen supports primary fallback model selection and skills management`() {
+        val deps = createTestDeps()
+        try {
+            runBlocking { deps.repo.ensureInitialized() }
+            val vm = SettingsViewModel(deps.repo)
+            composeTestRule.setContent {
+                NexaChatTheme(themeMode = ThemeMode.DARK) {
+                    SettingsScreen(
+                        viewModel = vm,
+                        currentUser = null,
+                        onOpenProviders = {},
+                        onSignOut = {},
+                        onBack = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Expand Model Management & choose Fallback model
+            composeTestRule.onNodeWithTag("settings_section_models_header").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("primary_model_selector").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("fallback_model_selector").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("settings_reasoning_switch").performScrollTo()
+            composeTestRule.onNodeWithTag("fallback_model_selector_option_$PRESET_OPENAI_ID")
+                .performScrollTo()
+                .performClick()
+            composeTestRule.waitUntil(timeoutMillis = 5000) {
+                ShadowLooper.idleMainLooper()
+                runBlocking { deps.repo.observePreferences().first().fallbackProviderId == PRESET_OPENAI_ID }
+            }
+
+            // Expand Skills Management -> create manual skill, toggle it, then delete it
+            composeTestRule.onNodeWithTag("settings_section_skills_header").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("import_skills_button").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("create_manual_skill_button").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("skill_editor_name_input").performTextInput("Android Compose Pro")
+            composeTestRule.onNodeWithTag("skill_editor_content_input").performTextInput("Always use Material 3.")
+            composeTestRule.onNodeWithTag("skill_editor_save_btn").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 5000) {
+                ShadowLooper.idleMainLooper()
+                runBlocking { deps.repo.observeAllSkills().first().isNotEmpty() }
+            }
+
+            val skills = runBlocking { deps.repo.observeAllSkills().first() }
+            assertEquals(1, skills.size)
+            assertEquals("Android Compose Pro", skills.first().name)
         } finally {
             deps.close()
         }

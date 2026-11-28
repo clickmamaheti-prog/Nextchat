@@ -20,9 +20,15 @@ data class AiChatRequest(
     val userPrompt: String,
     val attachments: List<AttachmentRef> = emptyList(),
     val temperature: Float = 0.7f,
+    val maxTokens: Int = 4096,
     val streamingEnabled: Boolean = true,
     val webSearchEnabled: Boolean = false,
     val imageGenerationMode: Boolean = false,
+    val reasoningMode: Boolean = false,
+    val fallbackModelConfig: ModelConfigEntity? = null,
+    val tavilyEnabled: Boolean = true,
+    val exaEnabled: Boolean = true,
+    val firecrawlEnabled: Boolean = true,
     val webSearchContext: WebSearchBundle? = null
 )
 

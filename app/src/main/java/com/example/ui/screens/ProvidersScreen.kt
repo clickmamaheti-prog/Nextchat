@@ -26,20 +26,25 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Web
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,6 +52,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,11 +65,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.ai.WebSearchProviderType
 import com.example.data.local.CompatibleProtocol
 import com.example.data.local.ModelConfigEntity
 import com.example.data.local.ProviderType
@@ -71,8 +79,12 @@ import com.example.ui.components.NeumorphicFloatingCard
 import com.example.ui.components.NeumorphicInsetContainer
 import com.example.ui.components.NeumorphicRaisedButton
 import com.example.ui.theme.EmeraldAccent
+import com.example.ui.theme.StatusSuccess
+import com.example.ui.theme.StatusWarning
 import com.example.ui.viewmodel.ConnectionTestState
 import com.example.ui.viewmodel.ProvidersViewModel
+import com.example.ui.viewmodel.WebSearchProviderItem
+import com.example.ui.viewmodel.WebSearchTestState
 
 private enum class ProviderFilter(val label: String) {
     ALL("Semua Provider"),
@@ -81,7 +93,7 @@ private enum class ProviderFilter(val label: String) {
 }
 
 private const val CUSTOM_PROVIDER_CARD_ID = "__custom_provider_card__"
-private const val TAVILY_CARD_ID = "__tavily_card__"
+private fun searchCardId(type: WebSearchProviderType) = "__search_${type.id}__"
 
 @Composable
 fun ProvidersScreen(
@@ -90,10 +102,12 @@ fun ProvidersScreen(
     showBackArrow: Boolean = true
 ) {
     val providers by viewModel.providers.collectAsStateWithLifecycle()
+    val fallbackProviderId by viewModel.fallbackProviderId.collectAsStateWithLifecycle()
+    val webSearchProviders by viewModel.webSearchProviders.collectAsStateWithLifecycle()
     val testState by viewModel.testState.collectAsStateWithLifecycle()
+    val searchTestState by viewModel.searchTestState.collectAsStateWithLifecycle()
     val fetchState by viewModel.fetchState.collectAsStateWithLifecycle()
     val fetchedModelsById by viewModel.fetchedModelsById.collectAsStateWithLifecycle()
-    val tavilyMasked by viewModel.tavilyMaskedKey.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -150,7 +164,7 @@ fun ProvidersScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     Text(
-                        text = "Kelola protokol, model & API Key terenkripsi",
+                        text = "Kelola LLM, model, web search & API Key terenkripsi",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -201,7 +215,7 @@ fun ProvidersScreen(
             contentAlignment = Alignment.TopCenter
         ) {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 16.dp, top = 4.dp, end = 16.dp, bottom = 76.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier
                     .widthIn(max = 720.dp)
@@ -241,12 +255,13 @@ fun ProvidersScreen(
                     }
                 }
 
-                // Expandable Accordion for each provider (strictly one open at a time)
+                // Expandable Accordion for each LLM provider (strictly one open at a time)
                 items(filteredProviders, key = { it.config.id }) { item ->
                     val expanded = expandedCardId == item.config.id
                     ProviderAccordionCard(
                         item = item,
                         isExpanded = expanded,
+                        isFallback = fallbackProviderId == item.config.id,
                         fetchedModels = fetchedModelsById[item.config.id].orEmpty(),
                         testState = testState,
                         fetchState = fetchState,
@@ -343,19 +358,48 @@ fun ProvidersScreen(
                     )
                 }
 
-                // Expandable Tavily Web Search Accordion (Default Collapsed, Single-Open)
-                item(key = "tavily_accordion") {
-                    val tavilyExpanded = expandedCardId == TAVILY_CARD_ID
-                    TavilyWebSearchAccordion(
-                        expanded = tavilyExpanded,
+                // Multi Web Search Providers Header
+                item(key = "web_search_header") {
+                    Column(
+                        modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Web Search & Crawling Providers",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "Routing otomatis: Exa untuk riset semantik, Firecrawl untuk scraping URL, Tavily untuk web umum.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                items(webSearchProviders, key = { searchCardId(it.type) }) { searchItem ->
+                    val cardId = searchCardId(searchItem.type)
+                    val isExpanded = expandedCardId == cardId
+                    MultiSearchProviderAccordion(
+                        item = searchItem,
+                        expanded = isExpanded,
+                        testState = searchTestState,
                         onToggleExpand = {
                             filterDropdownExpanded = false
-                            expandedCardId = if (tavilyExpanded) null else TAVILY_CARD_ID
+                            expandedCardId = if (isExpanded) null else cardId
                         },
-                        tavilyMasked = tavilyMasked,
-                        onSaveKey = {
-                            viewModel.saveTavilyKey(it)
-                            expandedCardId = null
+                        onToggleEnabled = { enabled ->
+                            viewModel.setSearchProviderEnabled(searchItem.type, enabled)
+                        },
+                        onTestConnection = { keyDraft ->
+                            viewModel.testSearchProviderConnection(searchItem.type, keyDraft)
+                        },
+                        onSaveKey = { keyDraft ->
+                            viewModel.saveSearchProviderKey(searchItem.type, keyDraft)
+                        },
+                        onClearKey = {
+                            viewModel.clearSearchProviderKey(searchItem.type)
                         }
                     )
                 }
@@ -394,7 +438,7 @@ fun ProvidersScreen(
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
                                         if (isSelected) EmeraldAccent.copy(alpha = 0.14f)
-                                        else androidx.compose.ui.graphics.Color.Transparent
+                                        else Color.Transparent
                                     )
                                     .clickable {
                                         selectedFilter = filter
@@ -733,78 +777,267 @@ private fun CustomProviderAccordion(
 }
 
 @Composable
-private fun TavilyWebSearchAccordion(
+private fun MultiSearchProviderAccordion(
+    item: WebSearchProviderItem,
     expanded: Boolean,
+    testState: WebSearchTestState,
     onToggleExpand: () -> Unit,
-    tavilyMasked: String?,
-    onSaveKey: (String) -> Unit
+    onToggleEnabled: (Boolean) -> Unit,
+    onTestConnection: (String) -> Unit,
+    onSaveKey: (String) -> Unit,
+    onClearKey: () -> Unit
 ) {
-    var keyDraft by remember { mutableStateOf("") }
+    val type = item.type
+    var keyDraft by remember(type) { mutableStateOf("") }
+    var showKey by remember { mutableStateOf(false) }
+
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = tween(220),
-        label = "tavily_chevron"
+        animationSpec = tween(200),
+        label = "search_chevron_${type.id}"
     )
 
+    val icon = when (type) {
+        WebSearchProviderType.TAVILY -> Icons.Rounded.Public
+        WebSearchProviderType.EXA -> Icons.Rounded.TravelExplore
+        WebSearchProviderType.FIRECRAWL -> Icons.Rounded.Web
+    }
+
+    val isReady = item.isEnabled && item.isConfigured
+    val statusText = when {
+        !item.isEnabled -> "Dinonaktifkan"
+        item.maskedKey != null -> "Aktif (${item.maskedKey})"
+        else -> "Belum ada API Key"
+    }
+
     NeumorphicFloatingCard(
-        elevated = false,
+        elevated = true,
+        isActive = isReady,
         cornerRadius = 18.dp,
         contentPadding = PaddingValues(0.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("search_provider_card_${type.id}")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onToggleExpand)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .testTag("search_provider_header_${type.id}"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Public,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Tavily Web Search (Opsional)", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    text = if (tavilyMasked != null) "Aktif ($tavilyMasked)" else "Fallback gratis DuckDuckGo & Wikipedia",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(
+                        if (isReady) EmeraldAccent.copy(alpha = 0.16f)
+                        else MaterialTheme.colorScheme.surface
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = type.displayName,
+                    tint = if (isReady) EmeraldAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
             }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = type.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = EmeraldAccent.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = type.badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldAccent,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (isReady) StatusSuccess else StatusWarning)
+                    )
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
             Icon(
                 imageVector = Icons.Rounded.ExpandMore,
-                contentDescription = "Buka pengaturan Tavily",
+                contentDescription = "Buka pengaturan ${type.displayName}",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.rotate(chevronRotation)
             )
         }
 
-        AnimatedVisibility(visible = expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(180)) + fadeOut(tween(120))
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                    .testTag("search_provider_body_${type.id}"),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                NeumorphicField(
-                    label = "Tavily API Key",
-                    value = keyDraft,
-                    onValueChange = { keyDraft = it },
-                    placeholder = "tvly-... (kosongkan untuk hapus)",
-                    isSecret = true
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+
+                Text(
+                    text = type.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                NeumorphicRaisedButton(
-                    onClick = { onSaveKey(keyDraft) },
-                    primaryAccent = true,
-                    modifier = Modifier.fillMaxWidth()
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Simpan Tavily Key",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onPrimary
+                        text = "Aktifkan ${type.displayName}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                    Switch(
+                        checked = item.isEnabled,
+                        onCheckedChange = onToggleEnabled,
+                        modifier = Modifier.testTag("search_provider_toggle_${type.id}")
+                    )
+                }
+
+                NeumorphicField(
+                    label = if (item.maskedKey != null) "API Key (${item.maskedKey})" else "API Key",
+                    value = keyDraft,
+                    onValueChange = { keyDraft = it },
+                    placeholder = when (type) {
+                        WebSearchProviderType.TAVILY -> "tvly-..."
+                        WebSearchProviderType.EXA -> "exa-..."
+                        WebSearchProviderType.FIRECRAWL -> "fc-..."
+                    },
+                    isSecret = !showKey,
+                    trailingContent = {
+                        IconButton(
+                            onClick = { showKey = !showKey },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                contentDescription = "Tampilkan API Key",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    },
+                    testTag = "search_provider_key_input_${type.id}"
+                )
+
+                when (testState) {
+                    is WebSearchTestState.Testing -> if (testState.provider == type) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                strokeWidth = 2.dp,
+                                color = EmeraldAccent
+                            )
+                            Text("Menguji koneksi ${type.displayName}...", style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                    is WebSearchTestState.Success -> if (testState.provider == type) {
+                        Text(testState.message, style = MaterialTheme.typography.bodySmall, color = StatusSuccess)
+                    }
+                    is WebSearchTestState.Failure -> if (testState.provider == type) {
+                        Text(testState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    WebSearchTestState.Idle -> Unit
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    NeumorphicRaisedButton(
+                        onClick = { onTestConnection(keyDraft) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("search_provider_test_btn_${type.id}")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Rounded.NetworkCheck, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text("Test", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    NeumorphicRaisedButton(
+                        onClick = {
+                            onSaveKey(keyDraft)
+                            keyDraft = ""
+                        },
+                        primaryAccent = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("search_provider_save_btn_${type.id}")
+                    ) {
+                        Text(
+                            text = "Simpan",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+
+                    if (item.isConfigured) {
+                        IconButton(
+                            onClick = {
+                                keyDraft = ""
+                                onClearKey()
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("search_provider_clear_btn_${type.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = "Hapus API Key ${type.displayName}",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
                 }
             }
         }

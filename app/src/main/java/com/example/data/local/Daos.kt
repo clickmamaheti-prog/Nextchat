@@ -171,11 +171,50 @@ interface UserPreferenceDao {
     @Query("UPDATE user_preferences SET activeProviderId = :providerId WHERE id = 1")
     suspend fun updateActiveProviderId(providerId: String)
 
+    @Query("UPDATE user_preferences SET fallbackProviderId = :providerId WHERE id = 1")
+    suspend fun updateFallbackProviderId(providerId: String?)
+
+    @Query("UPDATE user_preferences SET reasoningModeEnabled = :enabled WHERE id = 1")
+    suspend fun updateReasoningModeEnabled(enabled: Boolean)
+
+    @Query("UPDATE user_preferences SET tavilyEnabled = :enabled WHERE id = 1")
+    suspend fun updateTavilyEnabled(enabled: Boolean)
+
+    @Query("UPDATE user_preferences SET exaEnabled = :enabled WHERE id = 1")
+    suspend fun updateExaEnabled(enabled: Boolean)
+
+    @Query("UPDATE user_preferences SET firecrawlEnabled = :enabled WHERE id = 1")
+    suspend fun updateFirecrawlEnabled(enabled: Boolean)
+
     @Transaction
     suspend fun ensureInitialized(defaultPref: UserPreferenceEntity = UserPreferenceEntity()) {
         if (getPreferencesOnce() == null) {
             upsertPreferences(defaultPref)
         }
+    }
+
+    @Transaction
+    suspend fun setFallbackProviderIdSafely(providerId: String?) {
+        ensureInitialized()
+        updateFallbackProviderId(providerId)
+    }
+
+    @Transaction
+    suspend fun setReasoningModeEnabledSafely(enabled: Boolean) {
+        ensureInitialized()
+        updateReasoningModeEnabled(enabled)
+    }
+
+    @Transaction
+    suspend fun setWebSearchEnabledSafely(enabled: Boolean) {
+        ensureInitialized()
+        updateWebSearchEnabled(enabled)
+    }
+
+    @Transaction
+    suspend fun setThemeModeSafely(themeMode: String) {
+        ensureInitialized()
+        updateThemeMode(themeMode)
     }
 }
 
@@ -192,4 +231,28 @@ interface ChatMetadataDao {
 
     @Upsert
     suspend fun upsertMetadata(metadata: ChatMetadataEntity)
+}
+
+@Dao
+interface SkillDao {
+    @Query("SELECT * FROM skills ORDER BY updatedAt DESC")
+    fun observeAllSkills(): Flow<List<SkillEntity>>
+
+    @Query("SELECT * FROM skills ORDER BY updatedAt DESC")
+    suspend fun getAllSkillsOnce(): List<SkillEntity>
+
+    @Query("SELECT * FROM skills WHERE isEnabled = 1 ORDER BY updatedAt DESC")
+    suspend fun getEnabledSkillsOnce(): List<SkillEntity>
+
+    @Upsert
+    suspend fun upsertSkill(skill: SkillEntity)
+
+    @Upsert
+    suspend fun upsertSkills(skills: List<SkillEntity>)
+
+    @Query("UPDATE skills SET isEnabled = :enabled, updatedAt = :updatedAt WHERE id = :id")
+    suspend fun setSkillEnabled(id: String, enabled: Boolean, updatedAt: Long)
+
+    @Query("DELETE FROM skills WHERE id = :id")
+    suspend fun deleteSkillById(id: String)
 }

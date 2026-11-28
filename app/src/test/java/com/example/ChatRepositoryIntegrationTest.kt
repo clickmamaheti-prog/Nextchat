@@ -10,12 +10,15 @@ import com.example.data.ai.AnthropicMessagesProvider
 import com.example.data.ai.DirectGeminiRestProvider
 import com.example.data.ai.FirebaseGeminiProvider
 import com.example.data.ai.OpenAiCompatibleProvider
+import com.example.data.ai.WebSearchConfig
+import com.example.data.ai.WebSearchProviderType
 import com.example.data.ai.WebSearchService
 import com.example.data.local.BUILTIN_GEMINI_FLASH_ID
 import com.example.data.local.CompatibleProtocol
 import com.example.data.local.MessageStatus
 import com.example.data.local.ModelConfigEntity
 import com.example.data.local.NexaDatabase
+import com.example.data.local.SkillEntity
 import com.example.data.local.PRESET_ANTHROPIC_ID
 import com.example.data.local.PRESET_DEEPSEEK_ID
 import com.example.data.local.PRESET_MINIMAX_ID
@@ -68,6 +71,7 @@ class ChatRepositoryIntegrationTest {
             modelConfigDao = db.modelConfigDao(),
             userPreferenceDao = db.userPreferenceDao(),
             chatMetadataDao = db.chatMetadataDao(),
+            skillDao = db.skillDao(),
             credentialStore = credStore,
             mediaProcessor = media,
             router = router
@@ -260,5 +264,132 @@ class ChatRepositoryIntegrationTest {
         }
         sqliteDb.close()
         context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun `migration 2 to 3 adds fallback reasoning multi search columns and skills table`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_2_3_test_${System.nanoTime()}.db"
+        val callback = object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(2) {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_preferences (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        themeMode TEXT NOT NULL,
+                        defaultSystemPrompt TEXT NOT NULL,
+                        temperature REAL NOT NULL,
+                        streamingEnabled INTEGER NOT NULL,
+                        ttsAutoSpeak INTEGER NOT NULL,
+                        ttsSpeechRate REAL NOT NULL,
+                        webSearchEnabled INTEGER NOT NULL,
+                        onboardingCompleted INTEGER NOT NULL,
+                        activeProviderId TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "INSERT INTO user_preferences VALUES (1,'DARK','sys',0.7,1,0,1.0,1,1,'builtin_gemini_flash')"
+                )
+            }
+
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+        }
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(callback)
+                .build()
+        )
+        val sqliteDb = helper.writableDatabase
+        NexaDatabase.MIGRATION_2_3.migrate(sqliteDb)
+
+        sqliteDb.query("SELECT tavilyEnabled, exaEnabled, firecrawlEnabled, reasoningModeEnabled, maxTokens FROM user_preferences WHERE id = 1")
+            .use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1, c.getInt(0))
+                assertEquals(1, c.getInt(1))
+                assertEquals(1, c.getInt(2))
+                assertEquals(0, c.getInt(3))
+                assertEquals(4096, c.getInt(4))
+            }
+
+        sqliteDb.execSQL(
+            "INSERT INTO skills VALUES ('s1','Kotlin Expert','Panduan Kotlin','kotlin.md','MD','Always use Flow',1,100,100)"
+        )
+        sqliteDb.query("SELECT name, isEnabled FROM skills WHERE id = 's1'").use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("Kotlin Expert", c.getString(0))
+            assertEquals(1, c.getInt(1))
+        }
+        sqliteDb.close()
+        context.deleteDatabase(dbName)
+    }
+
+    @Test
+    fun `web search service routes tasks to tavily exa firecrawl and respects subset toggles`() {
+        val searchService = WebSearchService()
+        val allConfigured = WebSearchConfig(
+            tavilyApiKey = "tvly-123",
+            tavilyEnabled = true,
+            exaApiKey = "exa-123",
+            exaEnabled = true,
+            firecrawlApiKey = "fc-123",
+            firecrawlEnabled = true
+        )
+
+        val urlOrder = searchService.selectProviderOrder("Tolong scrape isi https://kotlinlang.org/docs", allConfigured)
+        assertEquals(WebSearchProviderType.FIRECRAWL, urlOrder.first())
+
+        val researchOrder = searchService.selectProviderOrder("Riset jurnal paper tentang transformer architecture", allConfigured)
+        assertEquals(WebSearchProviderType.EXA, researchOrder.first())
+
+        val generalOrder = searchService.selectProviderOrder("Cuaca Jakarta hari ini", allConfigured)
+        assertEquals(WebSearchProviderType.TAVILY, generalOrder.first())
+
+        val onlyExa = allConfigured.copy(tavilyEnabled = false, firecrawlEnabled = false)
+        assertEquals(listOf(WebSearchProviderType.EXA), searchService.selectProviderOrder("Cuaca Jakarta", onlyExa))
+    }
+
+    @Test
+    fun `buildAiRequest injects only enabled skills plus reasoning and fallback model`() = runTest {
+        repo.ensureInitialized()
+        repo.setFallbackModel(PRESET_OPENAI_ID)
+        repo.setReasoningModeEnabled(true)
+
+        repo.saveImportedSkills(
+            listOf(
+                SkillEntity(
+                    id = "skill_active",
+                    name = "Clean Code",
+                    description = "Modular architecture",
+                    sourceFileName = "clean.md",
+                    format = "MD",
+                    content = "Selalu pisahkan repository dan UI.",
+                    isEnabled = true
+                ),
+                SkillEntity(
+                    id = "skill_disabled",
+                    name = "Legacy Skill",
+                    description = "Should not appear",
+                    sourceFileName = "legacy.txt",
+                    format = "TXT",
+                    content = "SECRET_DISABLED_CONTENT",
+                    isEnabled = false
+                )
+            )
+        )
+
+        val model = repo.getActiveModelOrDefault()
+        val turn = repo.prepareNewTurn(null, "Buat arsitektur app", emptyList(), model)
+        val req = repo.buildAiRequest(turn, model, imageGenerationMode = false)
+
+        assertTrue(req.systemPrompt.contains("Clean Code"))
+        assertTrue(req.systemPrompt.contains("Selalu pisahkan repository dan UI."))
+        assertFalse(req.systemPrompt.contains("SECRET_DISABLED_CONTENT"))
+        assertTrue(req.systemPrompt.contains("Deep Reasoning Mode Enabled"))
+        assertTrue(req.reasoningMode)
+        assertEquals(PRESET_OPENAI_ID, req.fallbackModelConfig?.id)
     }
 }

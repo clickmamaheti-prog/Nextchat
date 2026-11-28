@@ -39,6 +39,7 @@ class FirebaseGeminiProvider(
                 modelName = modelName,
                 generationConfig = generationConfig {
                     temperature = request.temperature.coerceIn(0f, 2f)
+                    maxOutputTokens = request.maxTokens.coerceIn(256, 32768)
                 },
                 systemInstruction = if (systemText.isNotBlank()) content { text(systemText) } else null,
                 tools = tools.ifEmpty { null }

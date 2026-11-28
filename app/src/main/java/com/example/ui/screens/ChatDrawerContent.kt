@@ -427,7 +427,7 @@ fun ChatDrawerContent(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = currentUser?.email?.ifBlank { "Akun Google" } ?: "Kelola profil",
+                        text = currentUser?.email?.ifBlank { "Akun Google" } ?: "Mode Review (Debug)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

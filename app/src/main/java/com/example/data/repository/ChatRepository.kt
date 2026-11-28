@@ -5,6 +5,7 @@ import com.example.data.ai.AiChatRequest
 import com.example.data.ai.AiHistoryTurn
 import com.example.data.ai.AiProviderRouter
 import com.example.data.ai.AiStreamEvent
+import com.example.data.ai.WebSearchProviderType
 import com.example.data.local.AttachmentRef
 import com.example.data.local.BUILTIN_GEMINI_FLASH_ID
 import com.example.data.local.ChatMetadataDao
@@ -20,6 +21,8 @@ import com.example.data.local.MessageStatus
 import com.example.data.local.ModelConfigDao
 import com.example.data.local.ModelConfigEntity
 import com.example.data.local.NexaDatabase
+import com.example.data.local.SkillDao
+import com.example.data.local.SkillEntity
 import com.example.data.local.ThemeMode
 import com.example.data.local.UserPreferenceDao
 import com.example.data.local.UserPreferenceEntity
@@ -36,6 +39,7 @@ class ChatRepository(
     private val modelConfigDao: ModelConfigDao,
     private val userPreferenceDao: UserPreferenceDao,
     private val chatMetadataDao: ChatMetadataDao,
+    private val skillDao: SkillDao,
     val credentialStore: CredentialStore,
     val mediaProcessor: MediaAttachmentProcessor,
     val router: AiProviderRouter
@@ -72,6 +76,26 @@ class ChatRepository(
     fun observeMediaMessages(): Flow<List<MessageEntity>> = messageDao.observeMediaMessages()
 
     fun observeTotalTokensEstimated(): Flow<Int> = chatMetadataDao.observeTotalTokensEstimated()
+
+    fun observeAllSkills(): Flow<List<SkillEntity>> = skillDao.observeAllSkills()
+
+    suspend fun saveSkill(skill: SkillEntity) {
+        skillDao.upsertSkill(skill.copy(updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun saveImportedSkills(skills: List<SkillEntity>) {
+        if (skills.isNotEmpty()) {
+            skillDao.upsertSkills(skills)
+        }
+    }
+
+    suspend fun setSkillEnabled(skillId: String, enabled: Boolean) {
+        skillDao.setSkillEnabled(skillId, enabled, System.currentTimeMillis())
+    }
+
+    suspend fun deleteSkill(skillId: String) {
+        skillDao.deleteSkillById(skillId)
+    }
 
     suspend fun getActiveModelOrDefault(): ModelConfigEntity {
         ensureInitialized()
@@ -172,7 +196,6 @@ class ChatRepository(
     }
 
     suspend fun saveModelConfig(model: ModelConfigEntity, apiKeyInput: String?) {
-        modelConfigDao.upsertModel(model)
         if (apiKeyInput != null) {
             if (apiKeyInput.isBlank()) {
                 credentialStore.deleteApiKey(model.id)
@@ -180,6 +203,7 @@ class ChatRepository(
                 credentialStore.saveApiKey(model.id, apiKeyInput)
             }
         }
+        modelConfigDao.upsertModel(model)
     }
 
     suspend fun deleteCustomModel(modelId: String) {
@@ -190,11 +214,31 @@ class ChatRepository(
             modelConfigDao.setActiveModel(BUILTIN_GEMINI_FLASH_ID)
             userPreferenceDao.updateActiveProviderId(BUILTIN_GEMINI_FLASH_ID)
         }
+        val prefs = userPreferenceDao.getPreferencesOnce()
+        if (prefs?.fallbackProviderId == modelId) {
+            userPreferenceDao.updateFallbackProviderId(null)
+        }
+    }
+
+    suspend fun setFallbackModel(modelId: String?) {
+        userPreferenceDao.setFallbackProviderIdSafely(modelId)
+    }
+
+    suspend fun setReasoningModeEnabled(enabled: Boolean) {
+        userPreferenceDao.setReasoningModeEnabledSafely(enabled)
+    }
+
+    suspend fun setWebSearchProviderEnabled(provider: WebSearchProviderType, enabled: Boolean) {
+        ensureInitialized()
+        when (provider) {
+            WebSearchProviderType.TAVILY -> userPreferenceDao.updateTavilyEnabled(enabled)
+            WebSearchProviderType.EXA -> userPreferenceDao.updateExaEnabled(enabled)
+            WebSearchProviderType.FIRECRAWL -> userPreferenceDao.updateFirecrawlEnabled(enabled)
+        }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
-        ensureInitialized()
-        userPreferenceDao.updateThemeMode(mode.name)
+        userPreferenceDao.setThemeModeSafely(mode.name)
     }
 
     suspend fun setOnboardingCompleted(completed: Boolean) {
@@ -203,8 +247,7 @@ class ChatRepository(
     }
 
     suspend fun setWebSearchEnabled(enabled: Boolean) {
-        ensureInitialized()
-        userPreferenceDao.updateWebSearchEnabled(enabled)
+        userPreferenceDao.setWebSearchEnabledSafely(enabled)
     }
 
     suspend fun savePreferences(prefs: UserPreferenceEntity) {
@@ -332,24 +375,59 @@ class ChatRepository(
     suspend fun buildAiRequest(
         turn: PreparedTurn,
         model: ModelConfigEntity,
-        imageGenerationMode: Boolean
+        imageGenerationMode: Boolean,
+        reasoningModeOverride: Boolean? = null
     ): AiChatRequest {
         val prefs = userPreferenceDao.getPreferencesOnce() ?: UserPreferenceEntity()
-        val systemPrompt = turn.conversation.systemPromptOverride
+        val reasoning = reasoningModeOverride ?: prefs.reasoningModeEnabled
+        val enabledSkills = skillDao.getEnabledSkillsOnce()
+        val basePrompt = turn.conversation.systemPromptOverride
             ?.takeIf { it.isNotBlank() }
             ?: prefs.defaultSystemPrompt.ifBlank { DEFAULT_SYSTEM_PROMPT }
+
+        val fullSystemPrompt = buildString {
+            append(basePrompt)
+            if (enabledSkills.isNotEmpty()) {
+                appendLine()
+                appendLine()
+                appendLine("[Active External Skills]")
+                enabledSkills.forEach { skill ->
+                    appendLine("### Skill: ${skill.name} (${skill.format})")
+                    if (skill.description.isNotBlank()) {
+                        appendLine("Summary: ${skill.description}")
+                    }
+                    appendLine(skill.content.take(4000))
+                    appendLine()
+                }
+            }
+            if (reasoning) {
+                appendLine()
+                appendLine("[Deep Reasoning Mode Enabled]")
+                appendLine("Analyze the problem thoroughly step by step, verify edge cases and assumptions before concluding, and present a clear, well-structured final answer.")
+            }
+        }.trim()
+
+        val fallbackModel = prefs.fallbackProviderId
+            ?.takeIf { it != model.id }
+            ?.let { modelConfigDao.getModelById(it) }
 
         return AiChatRequest(
             modelConfig = model,
             apiKey = null,
-            systemPrompt = systemPrompt,
+            systemPrompt = fullSystemPrompt,
             history = turn.history,
             userPrompt = turn.userMessage.content,
             attachments = EntityJsonCodec.decodeAttachments(turn.userMessage.attachmentsJson),
             temperature = prefs.temperature,
+            maxTokens = prefs.maxTokens,
             streamingEnabled = prefs.streamingEnabled,
             webSearchEnabled = prefs.webSearchEnabled,
-            imageGenerationMode = imageGenerationMode
+            imageGenerationMode = imageGenerationMode,
+            reasoningMode = reasoning,
+            fallbackModelConfig = fallbackModel,
+            tavilyEnabled = prefs.tavilyEnabled,
+            exaEnabled = prefs.exaEnabled,
+            firecrawlEnabled = prefs.firecrawlEnabled
         )
     }
 

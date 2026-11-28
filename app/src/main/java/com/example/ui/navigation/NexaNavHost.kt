@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.data.auth.AuthReviewConfig
 import com.example.data.auth.AuthSessionState
 import com.example.data.auth.AuthUser
 import com.example.di.AppContainer
@@ -50,10 +51,16 @@ private enum class WorkspaceRoute {
 }
 
 @Composable
-fun NexaNavHost(container: AppContainer) {
+fun NexaNavHost(
+    container: AppContainer,
+    bypassAuthForReview: Boolean = AuthReviewConfig.isAuthBypassEnabled()
+) {
     val context = LocalContext.current
     val settingsViewModel: SettingsViewModel = viewModel(
-        factory = SettingsViewModel.provideFactory(container.chatRepository)
+        factory = SettingsViewModel.provideFactory(
+            repository = container.chatRepository,
+            skillImporter = container.skillImporter
+        )
     )
     val authViewModel: AuthViewModel = viewModel(
         factory = AuthViewModel.provideFactory(container.authManager)
@@ -66,15 +73,17 @@ fun NexaNavHost(container: AppContainer) {
 
     var stage by rememberSaveable { mutableStateOf(AppStage.SPLASH) }
 
-    LaunchedEffect(Unit) {
-        authViewModel.attemptAutoSignIn(context)
+    LaunchedEffect(bypassAuthForReview) {
+        if (!bypassAuthForReview) {
+            authViewModel.attemptAutoSignIn(context)
+        }
     }
 
     when (stage) {
         AppStage.SPLASH -> {
             SplashScreen(
                 onSplashFinished = {
-                    stage = if (preferences.onboardingCompleted) {
+                    stage = if (bypassAuthForReview || preferences.onboardingCompleted) {
                         AppStage.MAIN_GATE
                     } else {
                         AppStage.ONBOARDING
@@ -93,35 +102,70 @@ fun NexaNavHost(container: AppContainer) {
         }
 
         AppStage.MAIN_GATE -> {
-            when (val auth = sessionState) {
-                AuthSessionState.Loading -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = EmeraldAccent)
-                    }
-                }
-
-                AuthSessionState.Unauthenticated -> {
-                    AuthScreen(
-                        isSigningIn = isSigningIn,
-                        errorMessage = authError,
-                        onGoogleSignInClick = { authViewModel.signInWithGoogle(context) },
-                        onDismissError = authViewModel::clearError
+            MainGateContent(
+                bypassAuthForReview = bypassAuthForReview,
+                sessionState = sessionState,
+                isSigningIn = isSigningIn,
+                authError = authError,
+                onGoogleSignInClick = { authViewModel.signInWithGoogle(context) },
+                onDismissError = authViewModel::clearError,
+                authenticatedContent = { currentUser ->
+                    AuthenticatedWorkspace(
+                        container = container,
+                        currentUser = currentUser,
+                        settingsViewModel = settingsViewModel,
+                        onSignOut = {
+                            if (!bypassAuthForReview) {
+                                authViewModel.signOut(context)
+                            }
+                        }
                     )
                 }
+            )
+        }
+    }
+}
 
-                is AuthSessionState.Authenticated -> {
-                    key(auth.user.uid) {
-                        AuthenticatedWorkspace(
-                            container = container,
-                            currentUser = auth.user,
-                            settingsViewModel = settingsViewModel,
-                            onSignOut = { authViewModel.signOut(context) }
-                        )
-                    }
-                }
+@Composable
+fun MainGateContent(
+    bypassAuthForReview: Boolean,
+    sessionState: AuthSessionState,
+    isSigningIn: Boolean,
+    authError: String?,
+    onGoogleSignInClick: () -> Unit,
+    onDismissError: () -> Unit,
+    authenticatedContent: @Composable (AuthUser?) -> Unit
+) {
+    if (bypassAuthForReview) {
+        val signedInUser = (sessionState as? AuthSessionState.Authenticated)?.user
+        key(signedInUser?.uid ?: "debug_review_guest") {
+            authenticatedContent(signedInUser)
+        }
+        return
+    }
+
+    when (sessionState) {
+        AuthSessionState.Loading -> {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = EmeraldAccent)
+            }
+        }
+
+        AuthSessionState.Unauthenticated -> {
+            AuthScreen(
+                isSigningIn = isSigningIn,
+                errorMessage = authError,
+                onGoogleSignInClick = onGoogleSignInClick,
+                onDismissError = onDismissError
+            )
+        }
+
+        is AuthSessionState.Authenticated -> {
+            key(sessionState.user.uid) {
+                authenticatedContent(sessionState.user)
             }
         }
     }
@@ -130,7 +174,7 @@ fun NexaNavHost(container: AppContainer) {
 @Composable
 private fun AuthenticatedWorkspace(
     container: AppContainer,
-    currentUser: AuthUser,
+    currentUser: AuthUser?,
     settingsViewModel: SettingsViewModel,
     onSignOut: () -> Unit
 ) {

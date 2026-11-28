@@ -13,6 +13,7 @@ import com.example.data.repository.ChatRepository
 import com.example.data.security.AndroidKeystoreCredentialStore
 import com.example.data.util.MediaAttachmentProcessor
 import com.example.data.util.NetworkMonitor
+import com.example.data.util.SkillImporter
 import com.example.data.util.VoiceAndSpeechManager
 
 class AppContainer(context: Context) {
@@ -21,6 +22,7 @@ class AppContainer(context: Context) {
     val database: NexaDatabase by lazy { NexaDatabase.getInstance(appContext) }
     val credentialStore by lazy { AndroidKeystoreCredentialStore(appContext) }
     val mediaProcessor by lazy { MediaAttachmentProcessor(appContext) }
+    val skillImporter by lazy { SkillImporter(appContext) }
     val networkMonitor by lazy { NetworkMonitor(appContext) }
     val voiceAndSpeechManager by lazy { VoiceAndSpeechManager(appContext) }
     val webSearchService by lazy { WebSearchService() }
@@ -44,6 +46,7 @@ class AppContainer(context: Context) {
             modelConfigDao = database.modelConfigDao(),
             userPreferenceDao = database.userPreferenceDao(),
             chatMetadataDao = database.chatMetadataDao(),
+            skillDao = database.skillDao(),
             credentialStore = credentialStore,
             mediaProcessor = mediaProcessor,
             router = aiRouter

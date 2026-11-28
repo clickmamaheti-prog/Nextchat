@@ -39,6 +39,8 @@ import androidx.compose.material.icons.rounded.NetworkCheck
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,6 +49,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +63,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -69,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.CompatibleProtocol
 import com.example.data.local.ModelConfigEntity
+import com.example.data.local.ProviderType
 import com.example.ui.components.NeumorphicFloatingCard
 import com.example.ui.components.NeumorphicInsetContainer
 import com.example.ui.components.NeumorphicRaisedButton
@@ -83,6 +88,7 @@ import com.example.ui.viewmodel.ProviderListItem
 fun ProviderAccordionCard(
     item: ProviderListItem,
     isExpanded: Boolean,
+    isFallback: Boolean = false,
     fetchedModels: List<String>,
     testState: ConnectionTestState,
     fetchState: ModelFetchState,
@@ -95,6 +101,7 @@ fun ProviderAccordionCard(
 ) {
     val cfg = item.config
     val initialProtocol = cfg.resolvedProtocol()
+    val providerType = cfg.resolvedProviderType()
     val isBuiltInFirebase = initialProtocol == CompatibleProtocol.FIREBASE_AI_LOGIC
 
     var nameDraft by remember(cfg.id, cfg.displayName) { mutableStateOf(cfg.displayName) }
@@ -107,6 +114,7 @@ fun ProviderAccordionCard(
     var streamingDraft by remember(cfg.id, cfg.supportsStreaming) { mutableStateOf(cfg.supportsStreaming) }
     var modelDropdownExpanded by remember { mutableStateOf(false) }
     var protocolDropdownExpanded by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(isExpanded) {
         if (!isExpanded) {
@@ -154,8 +162,8 @@ fun ProviderAccordionCard(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isBuiltInFirebase) Icons.Rounded.AutoAwesome else Icons.Rounded.Hub,
-                    contentDescription = null,
+                    painter = painterResource(id = providerBrandDrawable(providerType)),
+                    contentDescription = cfg.displayName,
                     tint = if (cfg.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
@@ -185,6 +193,19 @@ fun ProviderAccordionCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = EmeraldAccent,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    } else if (isFallback) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Text(
+                                text = "Fallback",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
@@ -509,7 +530,7 @@ fun ProviderAccordionCard(
 
                     if (onDelete != null) {
                         IconButton(
-                            onClick = onDelete,
+                            onClick = { showDeleteConfirm = true },
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("delete_provider_btn_${cfg.id}")
@@ -525,6 +546,54 @@ fun ProviderAccordionCard(
             }
         }
     }
+
+    if (showDeleteConfirm && onDelete != null) {
+        val statusNote = when {
+            cfg.isActive -> "Provider ini sedang menjadi Primary Model aktif dan akan dialihkan otomatis ke Gemini 3.8 Flash."
+            isFallback -> "Provider ini sedang dipilih sebagai Fallback Model dan akan dikosongkan jika dihapus."
+            else -> "API Key terenkripsi milik provider ini juga akan dihapus dari Keystore."
+        }
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Hapus ${cfg.displayName}?") },
+            text = {
+                Text("Anda yakin ingin menghapus custom provider ini? $statusNote")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("confirm_delete_provider_btn_${cfg.id}")
+                ) {
+                    Text("Hapus")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDeleteConfirm = false },
+                    modifier = Modifier.testTag("cancel_delete_provider_btn_${cfg.id}")
+                ) {
+                    Text("Batal")
+                }
+            },
+            modifier = Modifier.testTag("confirm_delete_provider_dialog")
+        )
+    }
+}
+
+fun providerBrandDrawable(type: ProviderType): Int = when (type) {
+    ProviderType.FIREBASE_GEMINI,
+    ProviderType.GEMINI_API -> R.drawable.ic_provider_gemini
+    ProviderType.OPENAI -> R.drawable.ic_provider_openai
+    ProviderType.ANTHROPIC -> R.drawable.ic_provider_anthropic
+    ProviderType.DEEPSEEK -> R.drawable.ic_provider_deepseek
+    ProviderType.OPENROUTER -> R.drawable.ic_provider_openrouter
+    ProviderType.QWEN -> R.drawable.ic_provider_qwen
+    ProviderType.MINIMAX -> R.drawable.ic_provider_minimax
+    ProviderType.OPENAI_COMPATIBLE -> R.drawable.ic_provider_custom
 }
 
 @Composable

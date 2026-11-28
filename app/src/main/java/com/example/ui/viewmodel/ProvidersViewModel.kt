@@ -5,9 +5,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.ai.WebSearchProviderType
 import com.example.data.local.CompatibleProtocol
 import com.example.data.local.ModelConfigEntity
 import com.example.data.local.ProviderType
+import com.example.data.local.WEB_SEARCH_EXA_CRED_ID
+import com.example.data.local.WEB_SEARCH_FIRECRAWL_CRED_ID
 import com.example.data.local.WEB_SEARCH_TAVILY_CRED_ID
 import com.example.data.repository.ChatRepository
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -15,6 +18,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -25,11 +29,25 @@ data class ProviderListItem(
     val maskedKey: String?
 )
 
+data class WebSearchProviderItem(
+    val type: WebSearchProviderType,
+    val isEnabled: Boolean,
+    val isConfigured: Boolean,
+    val maskedKey: String?
+)
+
 sealed interface ConnectionTestState {
     data object Idle : ConnectionTestState
     data class Testing(val providerId: String) : ConnectionTestState
     data class Success(val providerId: String, val message: String) : ConnectionTestState
     data class Failure(val providerId: String, val message: String) : ConnectionTestState
+}
+
+sealed interface WebSearchTestState {
+    data object Idle : WebSearchTestState
+    data class Testing(val provider: WebSearchProviderType) : WebSearchTestState
+    data class Success(val provider: WebSearchProviderType, val message: String) : WebSearchTestState
+    data class Failure(val provider: WebSearchProviderType, val message: String) : WebSearchTestState
 }
 
 sealed interface ModelFetchState {
@@ -48,17 +66,21 @@ class ProvidersViewModel(
     private val _testState = MutableStateFlow<ConnectionTestState>(ConnectionTestState.Idle)
     val testState: StateFlow<ConnectionTestState> = _testState.asStateFlow()
 
+    private val _searchTestState = MutableStateFlow<WebSearchTestState>(WebSearchTestState.Idle)
+    val searchTestState: StateFlow<WebSearchTestState> = _searchTestState.asStateFlow()
+
     private val _fetchState = MutableStateFlow<ModelFetchState>(ModelFetchState.Idle)
     val fetchState: StateFlow<ModelFetchState> = _fetchState.asStateFlow()
 
     private val _fetchedModelsById = MutableStateFlow<Map<String, List<String>>>(emptyMap())
     val fetchedModelsById: StateFlow<Map<String, List<String>>> = _fetchedModelsById.asStateFlow()
 
-    private val _tavilyMaskedKey = MutableStateFlow(repository.credentialStore.maskedKey(WEB_SEARCH_TAVILY_CRED_ID))
-    val tavilyMaskedKey: StateFlow<String?> = _tavilyMaskedKey.asStateFlow()
-
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    val fallbackProviderId: StateFlow<String?> = repository.observePreferences()
+        .map { it.fallbackProviderId }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val providers: StateFlow<List<ProviderListItem>> = combine(
         repository.observeAllModels(),
@@ -71,6 +93,32 @@ class ProvidersViewModel(
                 maskedKey = repository.credentialStore.maskedKey(model.id)
             )
         }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val webSearchProviders: StateFlow<List<WebSearchProviderItem>> = combine(
+        repository.observePreferences(),
+        refreshTick
+    ) { prefs, _ ->
+        listOf(
+            WebSearchProviderItem(
+                type = WebSearchProviderType.TAVILY,
+                isEnabled = prefs.tavilyEnabled,
+                isConfigured = repository.credentialStore.hasApiKey(WEB_SEARCH_TAVILY_CRED_ID),
+                maskedKey = repository.credentialStore.maskedKey(WEB_SEARCH_TAVILY_CRED_ID)
+            ),
+            WebSearchProviderItem(
+                type = WebSearchProviderType.EXA,
+                isEnabled = prefs.exaEnabled,
+                isConfigured = repository.credentialStore.hasApiKey(WEB_SEARCH_EXA_CRED_ID),
+                maskedKey = repository.credentialStore.maskedKey(WEB_SEARCH_EXA_CRED_ID)
+            ),
+            WebSearchProviderItem(
+                type = WebSearchProviderType.FIRECRAWL,
+                isEnabled = prefs.firecrawlEnabled,
+                isConfigured = repository.credentialStore.hasApiKey(WEB_SEARCH_FIRECRAWL_CRED_ID),
+                maskedKey = repository.credentialStore.maskedKey(WEB_SEARCH_FIRECRAWL_CRED_ID)
+            )
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
@@ -150,12 +198,65 @@ class ProvidersViewModel(
     }
 
     fun saveTavilyKey(key: String) {
-        if (key.isBlank()) {
-            repository.credentialStore.deleteApiKey(WEB_SEARCH_TAVILY_CRED_ID)
+        saveSearchProviderKey(WebSearchProviderType.TAVILY, key)
+    }
+
+    fun saveSearchProviderKey(provider: WebSearchProviderType, key: String) {
+        val credId = credIdFor(provider)
+        val trimmed = key.trim()
+        if (trimmed.isEmpty()) {
+            repository.credentialStore.deleteApiKey(credId)
+            _statusMessage.value = "API Key ${provider.displayName} dihapus."
         } else {
-            repository.credentialStore.saveApiKey(WEB_SEARCH_TAVILY_CRED_ID, key.trim())
+            repository.credentialStore.saveApiKey(credId, trimmed)
+            _statusMessage.value = "API Key ${provider.displayName} disimpan."
         }
-        _tavilyMaskedKey.value = repository.credentialStore.maskedKey(WEB_SEARCH_TAVILY_CRED_ID)
+        refreshTick.value += 1
+    }
+
+    fun clearSearchProviderKey(provider: WebSearchProviderType) {
+        repository.credentialStore.deleteApiKey(credIdFor(provider))
+        refreshTick.value += 1
+        _statusMessage.value = "API Key ${provider.displayName} dihapus."
+    }
+
+    fun setSearchProviderEnabled(provider: WebSearchProviderType, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setWebSearchProviderEnabled(provider, enabled)
+            refreshTick.value += 1
+        }
+    }
+
+    fun testSearchProviderConnection(provider: WebSearchProviderType, overrideApiKey: String? = null) {
+        viewModelScope.launch {
+            val keyToUse = overrideApiKey?.trim()?.takeIf { it.isNotEmpty() }
+                ?: repository.credentialStore.getApiKey(credIdFor(provider))
+                .orEmpty()
+            if (keyToUse.isEmpty()) {
+                _searchTestState.value = WebSearchTestState.Failure(
+                    provider,
+                    "Masukkan API Key ${provider.displayName} terlebih dahulu."
+                )
+                return@launch
+            }
+            _searchTestState.value = WebSearchTestState.Testing(provider)
+            repository.router.webSearchService.testConnection(provider, keyToUse)
+                .onSuccess { msg ->
+                    _searchTestState.value = WebSearchTestState.Success(provider, msg)
+                }
+                .onFailure { err ->
+                    _searchTestState.value = WebSearchTestState.Failure(
+                        provider,
+                        err.localizedMessage ?: "Gagal terhubung ke ${provider.displayName}."
+                    )
+                }
+        }
+    }
+
+    private fun credIdFor(provider: WebSearchProviderType): String = when (provider) {
+        WebSearchProviderType.TAVILY -> WEB_SEARCH_TAVILY_CRED_ID
+        WebSearchProviderType.EXA -> WEB_SEARCH_EXA_CRED_ID
+        WebSearchProviderType.FIRECRAWL -> WEB_SEARCH_FIRECRAWL_CRED_ID
     }
 
     fun testConnection(

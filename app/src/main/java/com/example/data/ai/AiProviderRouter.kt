@@ -2,10 +2,11 @@ package com.example.data.ai
 
 import com.example.data.local.CompatibleProtocol
 import com.example.data.local.ModelConfigEntity
+import com.example.data.local.WEB_SEARCH_EXA_CRED_ID
+import com.example.data.local.WEB_SEARCH_FIRECRAWL_CRED_ID
 import com.example.data.local.WEB_SEARCH_TAVILY_CRED_ID
 import com.example.data.security.CredentialStore
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 
 class AiProviderRouter(
@@ -13,7 +14,7 @@ class AiProviderRouter(
     private val openAiCompatibleProvider: OpenAiCompatibleProvider,
     private val anthropicMessagesProvider: AnthropicMessagesProvider,
     private val directGeminiRestProvider: DirectGeminiRestProvider,
-    private val webSearchService: WebSearchService,
+    val webSearchService: WebSearchService,
     private val credentialStore: CredentialStore
 ) {
 
@@ -34,29 +35,91 @@ class AiProviderRouter(
     }
 
     fun streamChat(request: AiChatRequest): Flow<AiStreamEvent> = flow {
-        val config = request.modelConfig
-        val protocol = config.resolvedProtocol()
-        val apiKey = credentialStore.getApiKey(config.id)
+        val primary = request.modelConfig
+        val fallback = request.fallbackModelConfig?.takeIf {
+            it.id != primary.id && isProviderConfigured(it)
+        }
 
-        if (!isProviderConfigured(config)) {
-            emit(AiStreamEvent.Error(UnconfiguredProviderException(config.displayName)))
+        val webBundle = resolveWebContext(request)
+
+        val primaryReady = isProviderConfigured(primary)
+        if (!primaryReady) {
+            if (fallback != null) {
+                streamSingleProvider(
+                    request.copy(
+                        modelConfig = fallback,
+                        fallbackModelConfig = null,
+                        webSearchContext = webBundle
+                    )
+                ).collect { emit(it) }
+            } else {
+                emit(AiStreamEvent.Error(UnconfiguredProviderException(primary.displayName)))
+            }
             return@flow
         }
 
-        val webBundle = if (request.webSearchEnabled && !request.imageGenerationMode &&
-            protocol != CompatibleProtocol.FIREBASE_AI_LOGIC &&
-            protocol != CompatibleProtocol.GEMINI_API
-        ) {
-            val tavilyKey = credentialStore.getApiKey(WEB_SEARCH_TAVILY_CRED_ID)
-            webSearchService.search(request.userPrompt, tavilyKey)
-        } else null
+        var emittedAnyToken = false
+        var primaryError: Throwable? = null
 
-        val enrichedRequest = request.copy(
-            apiKey = apiKey,
-            webSearchContext = webBundle
+        streamSingleProvider(request.copy(webSearchContext = webBundle)).collect { event ->
+            when (event) {
+                is AiStreamEvent.Token -> {
+                    emittedAnyToken = true
+                    emit(event)
+                }
+                is AiStreamEvent.GeneratedImage -> {
+                    emittedAnyToken = true
+                    emit(event)
+                }
+                is AiStreamEvent.Error -> {
+                    if (!emittedAnyToken && fallback != null) {
+                        primaryError = event.throwable
+                    } else {
+                        emit(event)
+                    }
+                }
+                else -> emit(event)
+            }
+        }
+
+        val err = primaryError
+        if (err != null && fallback != null) {
+            streamSingleProvider(
+                request.copy(
+                    modelConfig = fallback,
+                    fallbackModelConfig = null,
+                    webSearchContext = webBundle
+                )
+            ).collect { emit(it) }
+        }
+    }
+
+    private fun streamSingleProvider(request: AiChatRequest): Flow<AiStreamEvent> {
+        val protocol = request.modelConfig.resolvedProtocol()
+        val apiKey = credentialStore.getApiKey(request.modelConfig.id)
+        val enrichedRequest = request.copy(apiKey = apiKey)
+        return delegateFor(protocol).streamChat(enrichedRequest)
+    }
+
+    private suspend fun resolveWebContext(request: AiChatRequest): WebSearchBundle? {
+        if (!request.webSearchEnabled || request.imageGenerationMode) return null
+        val protocol = request.modelConfig.resolvedProtocol()
+        val hasUrl = Regex("https?://[^\\s)]+", RegexOption.IGNORE_CASE).containsMatchIn(request.userPrompt)
+        val isNativeGemini = protocol == CompatibleProtocol.FIREBASE_AI_LOGIC ||
+            protocol == CompatibleProtocol.GEMINI_API
+
+        // Native Gemini uses Google Search grounding for general queries, unless scraping an explicit URL via Firecrawl
+        if (isNativeGemini && !hasUrl) return null
+
+        val searchConfig = WebSearchConfig(
+            tavilyApiKey = credentialStore.getApiKey(WEB_SEARCH_TAVILY_CRED_ID),
+            tavilyEnabled = request.tavilyEnabled,
+            exaApiKey = credentialStore.getApiKey(WEB_SEARCH_EXA_CRED_ID),
+            exaEnabled = request.exaEnabled,
+            firecrawlApiKey = credentialStore.getApiKey(WEB_SEARCH_FIRECRAWL_CRED_ID),
+            firecrawlEnabled = request.firecrawlEnabled
         )
-
-        emitAll(delegateFor(protocol).streamChat(enrichedRequest))
+        return webSearchService.search(request.userPrompt, searchConfig)
     }
 
     suspend fun testConnection(config: ModelConfigEntity, overrideApiKey: String? = null): Result<String> {

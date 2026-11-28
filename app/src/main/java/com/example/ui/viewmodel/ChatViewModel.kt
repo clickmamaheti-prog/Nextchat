@@ -9,12 +9,17 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ai.AiStreamEvent
 import com.example.data.ai.UnconfiguredProviderException
+import com.example.data.ai.WebSearchProviderType
 import com.example.data.local.AttachmentRef
 import com.example.data.local.ConversationEntity
 import com.example.data.local.MessageEntity
 import com.example.data.local.MessageStatus
 import com.example.data.local.ModelConfigEntity
+import com.example.data.local.SkillEntity
 import com.example.data.local.UserPreferenceEntity
+import com.example.data.local.WEB_SEARCH_EXA_CRED_ID
+import com.example.data.local.WEB_SEARCH_FIRECRAWL_CRED_ID
+import com.example.data.local.WEB_SEARCH_TAVILY_CRED_ID
 import com.example.data.local.WebSourceRef
 import com.example.data.repository.ChatRepository
 import com.example.data.util.NetworkMonitor
@@ -93,6 +98,15 @@ class ChatViewModel(
 
     val activeModel: StateFlow<ModelConfigEntity?> = repository.observeActiveModel()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val skills: StateFlow<List<SkillEntity>> = repository.observeAllSkills()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun hasSearchApiKey(provider: WebSearchProviderType): Boolean = when (provider) {
+        WebSearchProviderType.TAVILY -> repository.credentialStore.hasApiKey(WEB_SEARCH_TAVILY_CRED_ID)
+        WebSearchProviderType.EXA -> repository.credentialStore.hasApiKey(WEB_SEARCH_EXA_CRED_ID)
+        WebSearchProviderType.FIRECRAWL -> repository.credentialStore.hasApiKey(WEB_SEARCH_FIRECRAWL_CRED_ID)
+    }
 
     val totalConversationCount: StateFlow<Int> = repository.observeTotalConversationCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -218,6 +232,18 @@ class ChatViewModel(
     fun toggleWebSearch() {
         viewModelScope.launch {
             repository.setWebSearchEnabled(!preferences.value.webSearchEnabled)
+        }
+    }
+
+    fun toggleReasoningMode() {
+        viewModelScope.launch {
+            repository.setReasoningModeEnabled(!preferences.value.reasoningModeEnabled)
+        }
+    }
+
+    fun toggleSkillEnabled(skillId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.setSkillEnabled(skillId, enabled)
         }
     }
 
@@ -350,7 +376,8 @@ class ChatViewModel(
             val request = repository.buildAiRequest(
                 turn = turn,
                 model = model,
-                imageGenerationMode = _imageGenerationMode.value || model.supportsImageGen
+                imageGenerationMode = _imageGenerationMode.value || model.supportsImageGen,
+                reasoningModeOverride = preferences.value.reasoningModeEnabled
             )
 
             var terminalError: Throwable? = null

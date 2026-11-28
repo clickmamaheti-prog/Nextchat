@@ -39,6 +39,18 @@ sealed interface AuthSessionState {
     data class Authenticated(val user: AuthUser) : AuthSessionState
 }
 
+/**
+ * Mekanisme bypass sementara untuk build Debug selama fase review/pengujian UI.
+ * Release build (!BuildConfig.DEBUG) SELALU mewajibkan Google Sign-In & Firebase Auth.
+ * Untuk mengaktifkan kembali Google Login di Debug, ubah [BYPASS_GOOGLE_LOGIN_FOR_REVIEW] ke false.
+ */
+object AuthReviewConfig {
+    const val BYPASS_GOOGLE_LOGIN_FOR_REVIEW: Boolean = true
+
+    fun isAuthBypassEnabled(isDebugBuild: Boolean = com.example.BuildConfig.DEBUG): Boolean =
+        isDebugBuild && BYPASS_GOOGLE_LOGIN_FOR_REVIEW
+}
+
 class AuthManager {
 
     private val auth: FirebaseAuth by lazy { Firebase.auth }

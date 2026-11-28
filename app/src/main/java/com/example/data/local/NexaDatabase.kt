@@ -13,9 +13,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MessageEntity::class,
         ModelConfigEntity::class,
         UserPreferenceEntity::class,
-        ChatMetadataEntity::class
+        ChatMetadataEntity::class,
+        SkillEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class NexaDatabase : RoomDatabase() {
@@ -24,6 +25,7 @@ abstract class NexaDatabase : RoomDatabase() {
     abstract fun modelConfigDao(): ModelConfigDao
     abstract fun userPreferenceDao(): UserPreferenceDao
     abstract fun chatMetadataDao(): ChatMetadataDao
+    abstract fun skillDao(): SkillDao
 
     companion object {
         @Volatile
@@ -46,6 +48,32 @@ abstract class NexaDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE user_preferences ADD COLUMN fallbackProviderId TEXT")
+                db.execSQL("ALTER TABLE user_preferences ADD COLUMN reasoningModeEnabled INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE user_preferences ADD COLUMN maxTokens INTEGER NOT NULL DEFAULT 4096")
+                db.execSQL("ALTER TABLE user_preferences ADD COLUMN tavilyEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE user_preferences ADD COLUMN exaEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE user_preferences ADD COLUMN firecrawlEnabled INTEGER NOT NULL DEFAULT 1")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS skills (
+                        id TEXT NOT NULL PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        sourceFileName TEXT NOT NULL,
+                        format TEXT NOT NULL,
+                        content TEXT NOT NULL,
+                        isEnabled INTEGER NOT NULL,
+                        createdAt INTEGER NOT NULL,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): NexaDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -53,7 +81,7 @@ abstract class NexaDatabase : RoomDatabase() {
                     NexaDatabase::class.java,
                     "nexachat.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }

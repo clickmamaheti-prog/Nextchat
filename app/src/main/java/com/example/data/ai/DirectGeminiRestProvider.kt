@@ -227,7 +227,9 @@ class DirectGeminiRestProvider(
             }
             put(
                 "generationConfig",
-                JSONObject().put("temperature", request.temperature.toDouble())
+                JSONObject()
+                    .put("temperature", request.temperature.toDouble())
+                    .put("maxOutputTokens", request.maxTokens.coerceIn(256, 32768))
             )
             if (request.webSearchEnabled) {
                 put("tools", JSONArray().put(JSONObject().put("google_search", JSONObject())))
